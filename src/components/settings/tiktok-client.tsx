@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_BRANDING } from "@/lib/branding";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Info } from "lucide-react";
@@ -143,7 +144,7 @@ export function TiktokClient() {
       <p className="flex items-start gap-2 text-xs text-text-2">
         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
         <span>
-          El webhook lo da de alta Vocero en tu Zernio al conectar, limitado a
+          El webhook lo da de alta {DEFAULT_BRANDING.name} en tu Zernio al conectar, limitado a
           tus cuentas. Si un día dejan de llegar mensajes, revisa{" "}
           <Link href="/settings/channels" className="font-semibold underline">
             el estado de los canales
