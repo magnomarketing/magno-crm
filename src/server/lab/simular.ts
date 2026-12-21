@@ -44,8 +44,13 @@ export type TurnoSimulado = {
   skipped?: "handoff";
 };
 
+export type EstadoPruebaManual = {
+  etapa: { id: string; nombre: string } | null;
+  ficha: Record<string, unknown>;
+};
+
 export type ResultadoSimulacion =
-  | { ok: true; turns: TurnoSimulado[] }
+  | { ok: true; turns: TurnoSimulado[]; estadoManual?: EstadoPruebaManual }
   | { ok: false; code: "sin_cerebro"; detalle: string };
 
 /** Un teléfono sintético que no es de nadie: el prefijo 52 000 no se asigna en México. */
@@ -60,6 +65,7 @@ export async function simular(input: {
   turns: string[];
   history: LineaHistorial[];
   contactName?: string;
+  manual?: { etapaId?: string; ficha?: Record<string, unknown> };
 }): Promise<ResultadoSimulacion> {
   if (!leerConfigDespacho().active) {
     return {
@@ -74,24 +80,42 @@ export async function simular(input: {
   const { organizationId } = input;
   const phone = telefonoDePrueba();
   const contactId = newId("contact");
-  await db.insert(schema.contact).values({
-    id: contactId,
-    organizationId,
-    phone,
-    waIdentity: phone,
-    name: input.contactName?.trim() || "Cliente de prueba",
-    // Archivado: no aparece en la lista de contactos ni genera leads.
-    archivedAt: new Date(),
-  });
   const convId = newId("conversation");
-  await db.insert(schema.conversation).values({
-    id: convId,
-    organizationId,
-    contactId,
-    isTest: true,
-    aiEnabled: true,
-  });
+  const leadId = input.manual ? newId("lead") : null;
+  const etapaAnterior = input.manual?.etapaId;
 
+  await db.transaction(async (tx) => {
+    await tx.insert(schema.contact).values({
+      id: contactId,
+      organizationId,
+      phone,
+      waIdentity: phone,
+      name: input.contactName?.trim() || "Cliente de prueba",
+      archivedAt: new Date(),
+      ficha: input.manual?.ficha,
+    });
+    await tx.insert(schema.conversation).values({
+      id: convId,
+      organizationId,
+      contactId,
+      isTest: true,
+      aiEnabled: true,
+    });
+
+    if (leadId) {
+      // La oportunidad ficticia solo vive durante este turno. Se recrea en
+      // la etapa del turno anterior, siempre dentro de la organización.
+      const etapas = await tx
+        .select({ id: schema.pipelineStage.id })
+        .from(schema.pipelineStage)
+        .where(scoped(schema.pipelineStage.organizationId, organizationId, eq(schema.pipelineStage.kind, "open")))
+        .orderBy(asc(schema.pipelineStage.position));
+      const etapa = etapas.find((item) => item.id === etapaAnterior) ?? etapas[0];
+      if (etapa) {
+        await tx.insert(schema.lead).values({ id: leadId, organizationId, contactId, stageId: etapa.id });
+      }
+    }
+  });
   try {
     // El historial va antes, con horas del pasado: el cerebro lo lee como la
     // conversación que ya hubo.
@@ -146,7 +170,20 @@ export async function simular(input: {
       turnos.push({ customer: linea, ...(await loQuePaso(organizationId, convId, contactId, desde)), error });
       if (error) break;
     }
-    return { ok: true, turns: turnos };
+    if (!leadId) return { ok: true, turns: turnos };
+
+    const [[etapa], [contacto]] = await Promise.all([
+      db.select({ id: schema.pipelineStage.id, nombre: schema.pipelineStage.name })
+        .from(schema.lead)
+        .innerJoin(schema.pipelineStage, eq(schema.lead.stageId, schema.pipelineStage.id))
+        .where(scoped(schema.lead.organizationId, organizationId, eq(schema.lead.id, leadId)))
+        .limit(1),
+      db.select({ ficha: schema.contact.ficha })
+        .from(schema.contact)
+        .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)))
+        .limit(1),
+    ]);
+    return { ok: true, turns: turnos, estadoManual: { etapa: etapa ?? null, ficha: contacto?.ficha ?? {} } };
   } finally {
     await olvidar(organizationId, convId, contactId);
     await db
@@ -198,7 +235,8 @@ async function loQuePaso(
         eq(schema.leadStageEvent.contactId, contactId),
         gt(schema.leadStageEvent.occurredAt, desde)
       )
-    );
+    )
+    .orderBy(asc(schema.leadStageEvent.occurredAt), asc(schema.leadStageEvent.createdAt));
   for (const e of etapas) actions.push({ type: "stage", from: e.from, to: e.to });
 
   const citas = await db

@@ -5,7 +5,8 @@
  * respuesta pública.
  */
 import { z } from "zod";
-import { apiError, parseBody } from "@/lib/api";
+import { apiError, parseBody, withAuth } from "@/lib/api";
+import { canConfigure } from "@/lib/auth/roles";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { GUIA_DEL_PAR } from "@/server/onboarding/guide";
 import { MAX_HISTORIAL, MAX_TEXTO, MAX_TURNOS, simular } from "@/server/lab/simular";
@@ -34,11 +35,39 @@ const cuerpo = z.object({
   contactName: z.string().trim().max(80).optional(),
 });
 
+const cuerpoManual = cuerpo.extend({
+  turns: z.array(texto).length(1),
+  etapaId: z.string().min(1).max(80).optional(),
+  ficha: z.record(
+    z.string().min(1).max(100).refine((key) => !["__proto__", "prototype", "constructor"].includes(key)),
+    z.json()
+  ).refine((ficha) => JSON.stringify(ficha).length <= 16_000).optional(),
+});
+
 export const POST = conSesion(async (session, req: Request) => {
   const body = await parseBody(req, cuerpo);
   if (!body.ok) return body.response;
+  return ejecutar(session.organizationId, body.data);
+});
 
-  const limite = checkRateLimit(`api_v1_simulate:${session.organizationId}`, {
+export const POST_MANUAL = withAuth(async (session, req: Request) => {
+  if (!canConfigure(session.role)) {
+    return apiError(403, "forbidden", "Solo un dueño o administrador puede probar al agente");
+  }
+  if (!req.headers.get("content-type")?.includes("application/json")) {
+    return apiError(415, "invalid_content_type", "Envía JSON");
+  }
+  const body = await parseBody(req, cuerpoManual);
+  if (!body.ok) return body.response;
+  const { etapaId, ficha, ...turnos } = body.data;
+  return ejecutar(session.organizationId, { ...turnos, manual: { etapaId, ficha } });
+});
+
+async function ejecutar(
+  organizationId: string,
+  input: Omit<Parameters<typeof simular>[0], "organizationId">
+) {
+  const limite = checkRateLimit(`api_v1_simulate:${organizationId}`, {
     windowMs: 60_000,
     max: SIMULACIONES_POR_MINUTO,
   });
@@ -51,21 +80,16 @@ export const POST = conSesion(async (session, req: Request) => {
     res.headers.set("Retry-After", "60");
     return res;
   }
-  if (enCurso.has(session.organizationId)) {
+  if (enCurso.has(organizationId)) {
     return apiError(409, "simulacion_en_curso", "Ya hay una simulación corriendo en este negocio; espera a que termine");
   }
 
-  enCurso.add(session.organizationId);
+  enCurso.add(organizationId);
   let r: Awaited<ReturnType<typeof simular>>;
   try {
-    r = await simular({
-      organizationId: session.organizationId,
-      turns: body.data.turns,
-      history: body.data.history,
-      contactName: body.data.contactName,
-    });
+    r = await simular({ organizationId, ...input });
   } finally {
-    enCurso.delete(session.organizationId);
+    enCurso.delete(organizationId);
   }
 
   if (!r.ok) {
@@ -86,5 +110,6 @@ export const POST = conSesion(async (session, req: Request) => {
     notice:
       "Simulación: no se envió ningún mensaje por WhatsApp y la conversación de prueba se borró al terminar; las citas son de prueba y no llegan a ningún calendario. Sí se gastó saldo del proveedor de IA del negocio.",
     turns: r.turns,
+    ...(r.estadoManual ? { estado: r.estadoManual } : {}),
   });
-});
+}
