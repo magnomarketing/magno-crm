@@ -1,3 +1,4 @@
+import { DEFAULT_BRANDING } from "@/lib/branding";
 import type { SessionContext } from "@/lib/auth/session";
 import { canConfigure } from "@/lib/auth/roles";
 import {
@@ -96,7 +97,7 @@ export function guideFrom(status: OnboardingStatus): Guide {
       key: "brain",
       title: "Conecta tu agente",
       description:
-        "Vocero no trae agente: contesta el que conectas al lado (Nea, o el tuyo). Sin agente, Vocero funciona como bandeja manual y contestas tú.",
+        `${DEFAULT_BRANDING.name} no trae agente: contesta el que conectas al lado (Nea, o el tuyo). Sin agente, ${DEFAULT_BRANDING.name} funciona como bandeja manual y contestas tú.`,
       done: ready(brain),
       href: GUIA_DEL_PAR,
       cta: "Cómo conectarlo",

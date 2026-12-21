@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_BRANDING } from "@/lib/branding";
 import { useEffect, useState } from "react";
 import { BellRing } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -25,7 +26,7 @@ export function BotonActivarAvisos({ className }: { className?: string }) {
           setPermiso(permisoAvisos());
         }
       }}
-      title="Avisos del sistema cuando llegue un mensaje y no estés mirando Vocero"
+      title={`Avisos del sistema cuando llegue un mensaje y no estés mirando ${DEFAULT_BRANDING.name}`}
     >
       <BellRing className="h-5 w-5 shrink-0 text-text-3" strokeWidth={1.8} aria-hidden />
       <span className="flex-1">Activar avisos</span>

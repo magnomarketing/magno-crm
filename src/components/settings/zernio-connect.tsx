@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_BRANDING } from "@/lib/branding";
 import { useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
@@ -98,7 +99,7 @@ export function ZernioConnect({
           autoComplete="off"
         />
         <p className="text-xs text-text-2">
-          Con esa llave Vocero encuentra {what} en Zernio: no hace falta copiar
+          Con esa llave {DEFAULT_BRANDING.name} encuentra {what} en Zernio: no hace falta copiar
           ningún id.
         </p>
       </div>
@@ -169,7 +170,7 @@ export function ZernioConnect({
           {saved.webhook?.ok && (
             <p className="text-success-text opacity-80">
               {saved.webhook.created
-                ? "Vocero dio de alta su webhook en tu Zernio, limitado a tus cuentas conectadas."
+                ? `${DEFAULT_BRANDING.name} dio de alta su webhook en tu Zernio, limitado a tus cuentas conectadas.`
                 : "El webhook de tu Zernio quedó actualizado y limitado a tus cuentas conectadas."}
             </p>
           )}

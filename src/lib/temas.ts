@@ -8,6 +8,7 @@
  * resto se inyecta como bloques `:root:root[data-tema="…"]` (ver `cssDeTemas`).
  * El acento no lo toca ningún tema: es de la marca (white-label).
  */
+import { DEFAULT_BRANDING } from "@/lib/branding";
 import { z } from "zod";
 
 export type Modo = "light" | "dark";
@@ -50,7 +51,7 @@ export const TEMAS: Record<TemaId, Tema> = {
     tokens: {},
   },
   vocero: {
-    nombre: "Vocero",
+    nombre: DEFAULT_BRANDING.name,
     descripcion: "El azul papel frío de la 2.x.",
     modo: "light",
     pareja: "vocero-oscuro",
@@ -92,7 +93,7 @@ export const TEMAS: Record<TemaId, Tema> = {
     },
   },
   "vocero-oscuro": {
-    nombre: "Vocero oscuro",
+    nombre: `${DEFAULT_BRANDING.name} oscuro`,
     descripcion: "El azul marino de la 2.x.",
     modo: "dark",
     pareja: "vocero",

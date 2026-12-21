@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_BRANDING } from "@/lib/branding";
 import { AlertTriangle, ArrowUpRight, Cable, Info, Power, Send, type LucideIcon } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -48,7 +49,7 @@ export function BrainStatusCard({
       <CardHeader className="pb-4">
         <CardTitle>Quién responde a tus clientes</CardTitle>
         <CardDescription>
-          Vocero no trae agente: contesta el que conectas al lado (Nea, o el
+          {DEFAULT_BRANDING.name} no trae agente: contesta el que conectas al lado (Nea, o el
           tuyo), y solo con el interruptor de arriba encendido. Sin agente,
           contestas tú desde la bandeja.
         </CardDescription>
@@ -56,7 +57,7 @@ export function BrainStatusCard({
       <CardContent className="space-y-3">
         {status.warning === "sin_cerebro" && (
           <Callout tone="info" icon={Info} title="Sin agente conectado">
-            Vocero funciona como bandeja manual: tus clientes reciben lo que
+            {DEFAULT_BRANDING.name} funciona como bandeja manual: tus clientes reciben lo que
             contestes tú. Para que un agente conteste, levántalo al lado del CRM
             y pon <Env>BRAIN_DISPATCH_URL</Env> y <Env>BOT_API_KEY</Env> en el
             entorno.{" "}

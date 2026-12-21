@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_BRANDING } from "@/lib/branding";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { CalendarClock, MessageSquareText, Sparkles, Video, X } from "lucide-react";
@@ -190,7 +191,7 @@ export function BookingDrawer({
               )}
               {b.connector === "google" && (
                 <p className="text-xs text-text-3">
-                  Mueve y cancela desde Vocero: los cambios hechos en Google Calendar no se importan.
+                  Mueve y cancela desde {DEFAULT_BRANDING.name}: los cambios hechos en Google Calendar no se importan.
                 </p>
               )}
               {b.notes && isSession && (
