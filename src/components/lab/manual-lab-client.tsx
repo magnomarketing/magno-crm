@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import type { Accion, EstadoPruebaManual, LineaHistorial, TurnoSimulado } from "@/server/lab/simular";
+import type { Accion, EtapaPrueba, TurnoSimulado } from "@/server/lab/simular";
 
 type Correction = {
   id: string;
@@ -19,17 +19,23 @@ type Correction = {
 type Draft = Omit<Correction, "createdAt">;
 
 const CORRECCIONES = "/api/lab/manual/correcciones";
-const ESTADO_INICIAL: EstadoPruebaManual = { etapa: null, ficha: {} };
+const MANUAL = "/api/lab/manual";
 
 function textoAccion(action: Accion): string {
   if (action.type === "stage") return action.from ? action.from + " → " + action.to : action.to;
-  if (action.type === "handoff") return "Pasó el caso a una persona";
+  if (action.type === "handoff") {
+    return action.reason === "error" || action.reason === "sin_respuesta"
+      ? "El agente no pudo completar el turno y pasó el caso a una persona."
+      : "Pasó el caso a una persona";
+  }
   return "Registró una cita de prueba";
 }
 
 export function ManualLabClient({ agentName }: { agentName: string }) {
   const [turns, setTurns] = useState<TurnoSimulado[]>([]);
-  const [estado, setEstado] = useState<EstadoPruebaManual>(ESTADO_INICIAL);
+  const [conversationId, setConversationId] = useState<string>();
+  const [etapa, setEtapa] = useState<EtapaPrueba | null>(null);
+  const [resetting, setResetting] = useState(false);
   const [question, setQuestion] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -68,43 +74,53 @@ export function ManualLabClient({ agentName }: { agentName: string }) {
     if (draft?.id) document.getElementById("manual-expected")?.focus();
   }, [draft?.id]);
 
-  function reset() {
-    setTurns([]);
-    setEstado(ESTADO_INICIAL);
-    setQuestion("");
+  async function reset() {
     setError("");
-    setDraft(null);
-    setCorrectionMessage("");
+    setResetting(true);
+    try {
+      if (conversationId) {
+        const response = await fetch(MANUAL, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ conversationId }),
+        });
+        if (!response.ok) throw new Error("No se pudo cerrar la prueba. Inténtalo de nuevo.");
+      }
+      setConversationId(undefined);
+      setTurns([]);
+      setEtapa(null);
+      setQuestion("");
+      setDraft(null);
+      setCorrectionMessage("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo cerrar la prueba.");
+    } finally {
+      setResetting(false);
+    }
   }
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (sending || handedOff || !question.trim()) return;
+    if (sending || resetting || handedOff || !question.trim()) return;
     setSending(true);
     setError("");
-    const history = turns.flatMap<LineaHistorial>((turn) => [
-      { role: "customer", text: turn.customer },
-      ...turn.replies.map((reply) => ({ role: "agent" as const, text: reply.slice(0, 2000) })),
-    ]).slice(-40);
 
     try {
-      const result = await fetch("/api/lab/manual", {
+      const result = await fetch(MANUAL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          turns: [question.trim()], history, contactName: "Cliente de prueba manual",
-          etapaId: estado.etapa?.id, ficha: estado.ficha,
-        }),
+        body: JSON.stringify({ message: question.trim(), conversationId }),
       });
       const data = (await result.json()) as {
-        turns?: TurnoSimulado[]; estado?: EstadoPruebaManual; error?: { message?: string };
+        conversationId?: string; turno?: TurnoSimulado; etapa?: EtapaPrueba | null; error?: { message?: string };
       };
-      if (!result.ok || !data.turns?.[0]) {
+      const turn = data.turno;
+      if (!result.ok || !turn || !data.conversationId) {
         throw new Error(data.error?.message ?? "No se pudo completar el turno de prueba.");
       }
-      const turn = data.turns[0];
+      setConversationId(data.conversationId);
       setTurns((current) => [...current, turn]);
-      if (data.estado) setEstado(data.estado);
+      setEtapa(data.etapa ?? null);
       setQuestion("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo completar el turno de prueba.");
@@ -160,7 +176,7 @@ export function ManualLabClient({ agentName }: { agentName: string }) {
             </h1>
             <p className="mt-1 text-sm text-muted-foreground">Chatea con {agentName} en el entorno de prueba.</p>
           </div>
-          <Button type="button" variant="outline" size="sm" onClick={reset} disabled={sending || saving}>
+          <Button type="button" variant="outline" size="sm" onClick={reset} disabled={sending || saving || resetting}>
             <RotateCcw aria-hidden className="size-4" />
             Nueva prueba
           </Button>
@@ -170,7 +186,7 @@ export function ManualLabClient({ agentName }: { agentName: string }) {
           <section aria-label="Conversación de prueba" className="min-w-0 rounded-xl border bg-card">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5">
               <h2 className="font-semibold">{agentName}</h2>
-              {estado.etapa && <Badge variant="secondary">Etapa: {estado.etapa.nombre}</Badge>}
+              {etapa && <Badge variant="secondary">Etapa: {etapa.nombre}</Badge>}
             </div>
             <div role="log" aria-live="polite" className="min-h-48 max-h-[48vh] space-y-5 overflow-y-auto p-4 sm:p-5">
               {!turns.length && (
@@ -218,11 +234,11 @@ export function ManualLabClient({ agentName }: { agentName: string }) {
                     rows={3}
                     maxLength={2000}
                     value={question}
-                    disabled={sending}
+                    disabled={sending || resetting}
                     onChange={(event) => setQuestion(event.target.value)}
                   />
                   <div className="flex justify-end">
-                    <Button type="submit" size="sm" disabled={sending || !question.trim()}>
+                    <Button type="submit" size="sm" disabled={sending || resetting || !question.trim()}>
                       <Send aria-hidden className="size-4" />
                       {sending ? "Enviando…" : "Enviar"}
                     </Button>

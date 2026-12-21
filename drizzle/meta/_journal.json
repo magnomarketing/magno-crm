@@ -253,6 +253,13 @@
       "when": 1797839903113,
       "tag": "0035_lab_manual_corrections",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797874065542,
+      "tag": "0036_lab_manual_sessions",
+      "breakpoints": true
     }
   ]
 }

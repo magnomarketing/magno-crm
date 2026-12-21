@@ -7,6 +7,8 @@ import { iniciarRedDeSeguridad } from "@/server/dispatch/red-de-seguridad";
 import { cifrarSecretosEnClaro } from "@/server/zernio/secreto-guardado";
 import { barrido, iniciarBarrido } from "@/server/webhooks/worker";
 
+export { iniciarLimpiezaPruebasManuales } from "@/server/lab/simular";
+
 /**
  * 008 — Aviso al arranque si MEDIA_DIR no es escribible. Sin esto, el primer
  * síntoma era un 500 al subir el logo o el icono, o adjuntos entrantes "no

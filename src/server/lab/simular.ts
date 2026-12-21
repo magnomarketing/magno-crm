@@ -1,4 +1,4 @@
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, asc, eq, gt, lte } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
@@ -44,14 +44,14 @@ export type TurnoSimulado = {
   skipped?: "handoff";
 };
 
-export type EstadoPruebaManual = {
-  etapa: { id: string; nombre: string } | null;
-  ficha: Record<string, unknown>;
-};
+export type EtapaPrueba = { id: string; nombre: string };
 
 export type ResultadoSimulacion =
-  | { ok: true; turns: TurnoSimulado[]; estadoManual?: EstadoPruebaManual }
+  | { ok: true; turns: TurnoSimulado[] }
   | { ok: false; code: "sin_cerebro"; detalle: string };
+
+const DURACION_PRUEBA_MS = 30 * 60_000;
+const sesiones = schema.labManualSession;
 
 /** Un teléfono sintético que no es de nadie: el prefijo 52 000 no se asigna en México. */
 function telefonoDePrueba(): string {
@@ -60,12 +60,51 @@ function telefonoDePrueba(): string {
     .padStart(8, "0")}`;
 }
 
+async function crearConversacion(organizationId: string, contactName?: string, userId?: string) {
+  const db = getDb();
+  const phone = telefonoDePrueba();
+  const contactId = newId("contact");
+  const conversationId = newId("conversation");
+
+  await db.transaction(async (tx) => {
+    await tx.insert(schema.contact).values({
+      id: contactId, organizationId, phone, waIdentity: phone,
+      name: contactName?.trim() || "Cliente de prueba",
+      archivedAt: new Date(),
+    });
+    await tx.insert(schema.conversation).values({
+      id: conversationId, organizationId, contactId, isTest: true, aiEnabled: true,
+    });
+    if (userId) {
+      await tx.insert(sesiones).values({
+        conversationId, organizationId, userId, expiresAt: new Date(Date.now() + DURACION_PRUEBA_MS),
+      });
+      const [etapa] = await tx.select({ id: schema.pipelineStage.id })
+        .from(schema.pipelineStage)
+        .where(scoped(schema.pipelineStage.organizationId, organizationId, eq(schema.pipelineStage.kind, "open")))
+        .orderBy(asc(schema.pipelineStage.position))
+        .limit(1);
+      if (etapa) {
+        await tx.insert(schema.lead).values({
+          id: newId("lead"), organizationId, contactId, stageId: etapa.id,
+        });
+      }
+    }
+  });
+  return { conversationId, contactId };
+}
+
+async function borrarConversacion(organizationId: string, conversationId: string, contactId: string) {
+  await olvidar(organizationId, conversationId, contactId);
+  await getDb().delete(schema.contact)
+    .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)));
+}
+
 export async function simular(input: {
   organizationId: string;
   turns: string[];
   history: LineaHistorial[];
   contactName?: string;
-  manual?: { etapaId?: string; ficha?: Record<string, unknown> };
 }): Promise<ResultadoSimulacion> {
   if (!leerConfigDespacho().active) {
     return {
@@ -78,47 +117,8 @@ export async function simular(input: {
 
   const db = getDb();
   const { organizationId } = input;
-  const phone = telefonoDePrueba();
-  const contactId = newId("contact");
-  const convId = newId("conversation");
-  const leadId = input.manual ? newId("lead") : null;
-  const etapaAnterior = input.manual?.etapaId;
-
-  await db.transaction(async (tx) => {
-    await tx.insert(schema.contact).values({
-      id: contactId,
-      organizationId,
-      phone,
-      waIdentity: phone,
-      name: input.contactName?.trim() || "Cliente de prueba",
-      archivedAt: new Date(),
-      ficha: input.manual?.ficha,
-    });
-    await tx.insert(schema.conversation).values({
-      id: convId,
-      organizationId,
-      contactId,
-      isTest: true,
-      aiEnabled: true,
-    });
-
-    if (leadId) {
-      // La oportunidad ficticia solo vive durante este turno. Se recrea en
-      // la etapa del turno anterior, siempre dentro de la organización.
-      const etapas = await tx
-        .select({ id: schema.pipelineStage.id })
-        .from(schema.pipelineStage)
-        .where(scoped(schema.pipelineStage.organizationId, organizationId, eq(schema.pipelineStage.kind, "open")))
-        .orderBy(asc(schema.pipelineStage.position));
-      const etapa = etapas.find((item) => item.id === etapaAnterior) ?? etapas[0];
-      if (etapa) {
-        await tx.insert(schema.lead).values({ id: leadId, organizationId, contactId, stageId: etapa.id });
-      }
-    }
-  });
+  const { conversationId, contactId } = await crearConversacion(organizationId, input.contactName);
   try {
-    // El historial va antes, con horas del pasado: el cerebro lo lee como la
-    // conversación que ya hubo.
     const inicio = Date.now() - (input.history.length + 1) * 60_000;
     for (const [i, linea] of input.history.entries()) {
       const at = new Date(inicio + i * 60_000);
@@ -126,7 +126,7 @@ export async function simular(input: {
       await db.insert(schema.message).values({
         id: newId("message"),
         organizationId,
-        conversationId: convId,
+        conversationId,
         direction: delCliente ? "in" : "out",
         type: "text",
         text: linea.text,
@@ -136,61 +136,118 @@ export async function simular(input: {
         createdAt: at,
       });
     }
-
-    const turnos: TurnoSimulado[] = [];
+    const turns: TurnoSimulado[] = [];
     for (const linea of input.turns) {
-      const [conv] = await db
-        .select({ handoffAt: schema.conversation.handoffAt })
-        .from(schema.conversation)
-        .where(eq(schema.conversation.id, convId))
-        .limit(1);
-      if (conv?.handoffAt) {
-        turnos.push({ customer: linea, replies: [], actions: [], error: null, skipped: "handoff" });
-        continue;
-      }
-
-      const desde = new Date();
-      const messageId = newId("message");
-      await db.insert(schema.message).values({
-        id: messageId,
-        organizationId,
-        conversationId: convId,
-        direction: "in",
-        type: "text",
-        text: linea,
-        status: "delivered",
-        waTimestamp: desde,
-      });
-      await db
-        .update(schema.conversation)
-        .set({ lastInboundAt: desde, lastMessageAt: desde, updatedAt: desde })
-        .where(eq(schema.conversation.id, convId));
-
-      const error = await turnoPorDespacho(organizationId, convId, messageId, desde);
-      turnos.push({ customer: linea, ...(await loQuePaso(organizationId, convId, contactId, desde)), error });
-      if (error) break;
+      const turno = await simularTurno(organizationId, conversationId, contactId, linea);
+      turns.push(turno);
+      if (turno.error) break;
     }
-    if (!leadId) return { ok: true, turns: turnos };
-
-    const [[etapa], [contacto]] = await Promise.all([
-      db.select({ id: schema.pipelineStage.id, nombre: schema.pipelineStage.name })
-        .from(schema.lead)
-        .innerJoin(schema.pipelineStage, eq(schema.lead.stageId, schema.pipelineStage.id))
-        .where(scoped(schema.lead.organizationId, organizationId, eq(schema.lead.id, leadId)))
-        .limit(1),
-      db.select({ ficha: schema.contact.ficha })
-        .from(schema.contact)
-        .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)))
-        .limit(1),
-    ]);
-    return { ok: true, turns: turnos, estadoManual: { etapa: etapa ?? null, ficha: contacto?.ficha ?? {} } };
+    return { ok: true, turns };
   } finally {
-    await olvidar(organizationId, convId, contactId);
-    await db
-      .delete(schema.contact)
-      .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)))
+    await borrarConversacion(organizationId, conversationId, contactId)
       .catch((err) => console.error("[simular] no se pudo borrar el contacto de prueba:", err));
   }
+}
+
+async function simularTurno(
+  organizationId: string, conversationId: string, contactId: string, linea: string,
+): Promise<TurnoSimulado> {
+  const db = getDb();
+  const hilo = scoped(schema.conversation.organizationId, organizationId, eq(schema.conversation.id, conversationId));
+  const [conv] = await db.select({ handoffAt: schema.conversation.handoffAt })
+    .from(schema.conversation).where(hilo).limit(1);
+  if (conv?.handoffAt) {
+    return { customer: linea, replies: [], actions: [], error: null, skipped: "handoff" };
+  }
+
+  const desde = new Date();
+  const messageId = newId("message");
+  await db.insert(schema.message).values({
+    id: messageId,
+    organizationId,
+    conversationId,
+    direction: "in",
+    type: "text",
+    text: linea,
+    status: "delivered",
+    waTimestamp: desde,
+  });
+  await db.update(schema.conversation)
+    .set({ lastInboundAt: desde, lastMessageAt: desde, updatedAt: desde })
+    .where(hilo);
+
+  const error = await turnoPorDespacho(organizationId, conversationId, messageId, desde);
+  return { customer: linea, ...(await loQuePaso(organizationId, conversationId, contactId, desde)), error };
+}
+
+export async function probarManual(
+  organizationId: string, userId: string, message: string, conversationId?: string,
+): Promise<{ conversationId: string; etapa: EtapaPrueba | null; turno: TurnoSimulado } | null> {
+  const db = getDb();
+  let hilo: { conversationId: string; contactId: string };
+  if (conversationId) {
+    const now = new Date();
+    const [renovada] = await db.update(sesiones)
+      .set({ expiresAt: new Date(now.getTime() + DURACION_PRUEBA_MS) })
+      .where(scoped(sesiones.organizationId, organizationId,
+        eq(sesiones.userId, userId), eq(sesiones.conversationId, conversationId), gt(sesiones.expiresAt, now)))
+      .returning({ conversationId: sesiones.conversationId });
+    if (!renovada) return null;
+
+    const [conv] = await db.select({ contactId: schema.conversation.contactId }).from(schema.conversation)
+      .where(scoped(schema.conversation.organizationId, organizationId,
+        eq(schema.conversation.id, renovada.conversationId), eq(schema.conversation.isTest, true)))
+      .limit(1);
+    if (!conv) return null;
+    hilo = { conversationId, contactId: conv.contactId };
+  } else {
+    hilo = await crearConversacion(organizationId, "Cliente de prueba manual", userId);
+  }
+
+  const turno = await simularTurno(organizationId, hilo.conversationId, hilo.contactId, message);
+  const [etapa] = await db.select({ id: schema.pipelineStage.id, nombre: schema.pipelineStage.name })
+    .from(schema.lead)
+    .innerJoin(schema.pipelineStage, eq(schema.lead.stageId, schema.pipelineStage.id))
+    .where(scoped(schema.lead.organizationId, organizationId, eq(schema.lead.contactId, hilo.contactId)))
+    .limit(1);
+  return { conversationId: hilo.conversationId, etapa: etapa ?? null, turno };
+}
+
+function sesionesConContacto() {
+  return getDb().select({
+    conversationId: sesiones.conversationId,
+    organizationId: sesiones.organizationId,
+    contactId: schema.conversation.contactId,
+  }).from(sesiones).innerJoin(schema.conversation, and(
+    eq(schema.conversation.id, sesiones.conversationId),
+    eq(schema.conversation.organizationId, sesiones.organizationId),
+    eq(schema.conversation.isTest, true),
+  ));
+}
+
+export async function terminarPruebaManual(organizationId: string, userId: string, conversationId: string) {
+  const query = sesionesConContacto();
+  const [sesion] = await query.where(scoped(sesiones.organizationId, organizationId,
+    eq(sesiones.userId, userId), eq(sesiones.conversationId, conversationId))).limit(1);
+  if (sesion) await borrarConversacion(organizationId, sesion.conversationId, sesion.contactId);
+}
+
+let barrido: ReturnType<typeof setInterval> | undefined;
+
+export function iniciarLimpiezaPruebasManuales(): void {
+  if (barrido) return;
+  async function limpiar() {
+    const query = sesionesConContacto();
+    const vencidas = await query.where(lte(sesiones.expiresAt, new Date())).limit(50);
+    for (const sesion of vencidas) {
+      await borrarConversacion(sesion.organizationId, sesion.conversationId, sesion.contactId)
+        .catch((err) => console.error("[lab] No se pudo borrar una prueba vencida:", err));
+    }
+  }
+  const revisar = () => void limpiar().catch((err) => console.error("[lab] Limpieza de pruebas manuales:", err));
+  barrido = setInterval(revisar, 5 * 60_000);
+  barrido.unref();
+  revisar();
 }
 
 /** Lo que el agente hizo desde `desde`: sus mensajes, el traspaso, la etapa y la cita. */

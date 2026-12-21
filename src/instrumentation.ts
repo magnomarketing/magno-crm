@@ -9,6 +9,7 @@ export async function register(): Promise<void> {
       checkMediaDir,
       cleanupOrphanRuns,
       encryptLegacySecrets,
+      iniciarLimpiezaPruebasManuales,
       resumeDispatch,
       resumeWebhooks,
     } = await import("./instrumentation-node");
@@ -17,5 +18,6 @@ export async function register(): Promise<void> {
     await encryptLegacySecrets();
     resumeDispatch();
     resumeWebhooks();
+    iniciarLimpiezaPruebasManuales();
   }
 }

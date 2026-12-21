@@ -9,7 +9,8 @@ import { apiError, parseBody, withAuth } from "@/lib/api";
 import { canConfigure } from "@/lib/auth/roles";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { GUIA_DEL_PAR } from "@/server/onboarding/guide";
-import { MAX_HISTORIAL, MAX_TEXTO, MAX_TURNOS, simular } from "@/server/lab/simular";
+import { MAX_HISTORIAL, MAX_TEXTO, MAX_TURNOS, probarManual, simular, terminarPruebaManual } from "@/server/lab/simular";
+import { leerConfigDespacho } from "@/server/brains/config";
 import { conSesion } from "./compartido";
 
 /**
@@ -35,19 +36,24 @@ const cuerpo = z.object({
   contactName: z.string().trim().max(80).optional(),
 });
 
-const cuerpoManual = cuerpo.extend({
-  turns: z.array(texto).length(1),
-  etapaId: z.string().min(1).max(80).optional(),
-  ficha: z.record(
-    z.string().min(1).max(100).refine((key) => !["__proto__", "prototype", "constructor"].includes(key)),
-    z.json()
-  ).refine((ficha) => JSON.stringify(ficha).length <= 16_000).optional(),
-});
+const conversationId = z.string().regex(/^cv_[a-z0-9]{20}$/);
+const cuerpoManual = z.object({ message: texto, conversationId: conversationId.optional() });
+const cierreManual = z.object({ conversationId });
 
 export const POST = conSesion(async (session, req: Request) => {
   const body = await parseBody(req, cuerpo);
   if (!body.ok) return body.response;
-  return ejecutar(session.organizationId, body.data);
+  const { organizationId } = session;
+  return ejecutar(organizationId, async () => {
+    const resultado = await simular({ organizationId, ...body.data });
+    if (!resultado.ok) return sinCerebro(resultado.detalle);
+    return Response.json({
+      simulated: true,
+      notice:
+        "Simulación: no se envió ningún mensaje por WhatsApp y la conversación de prueba se borró al terminar; las citas son de prueba y no llegan a ningún calendario. Sí se gastó saldo del proveedor de IA del negocio.",
+      turns: resultado.turns,
+    });
+  });
 });
 
 export const POST_MANUAL = withAuth(async (session, req: Request) => {
@@ -59,14 +65,38 @@ export const POST_MANUAL = withAuth(async (session, req: Request) => {
   }
   const body = await parseBody(req, cuerpoManual);
   if (!body.ok) return body.response;
-  const { etapaId, ficha, ...turnos } = body.data;
-  return ejecutar(session.organizationId, { ...turnos, manual: { etapaId, ficha } });
+  const { organizationId, userId } = session;
+  if (!leerConfigDespacho().active) return sinCerebro("No hay un agente conectado.");
+  return ejecutar(organizationId, async () => {
+    const resultado = await probarManual(organizationId, userId, body.data.message, body.data.conversationId);
+    if (!resultado) return apiError(404, "prueba_vencida", "La conversación de prueba ya no está disponible. Inicia una nueva.");
+    return Response.json(resultado, { headers: { "Cache-Control": "private, no-store" } });
+  });
 });
 
-async function ejecutar(
-  organizationId: string,
-  input: Omit<Parameters<typeof simular>[0], "organizationId">
-) {
+export const DELETE_MANUAL = withAuth(async (session, req: Request) => {
+  if (!canConfigure(session.role)) {
+    return apiError(403, "forbidden", "Solo un dueño o administrador puede cerrar la prueba");
+  }
+  const body = await parseBody(req, cierreManual);
+  if (!body.ok) return body.response;
+  return serializar(session.organizationId, async () => {
+    await terminarPruebaManual(session.organizationId, session.userId, body.data.conversationId);
+    return new Response(null, { status: 204 });
+  });
+});
+
+function sinCerebro(detalle: string) {
+  return Response.json({
+    error: {
+      code: "sin_cerebro",
+      message: `${detalle} Se conecta en el despliegue con BRAIN_DISPATCH_URL y BOT_API_KEY.`,
+      enlaces: [{ titulo: "Cómo conectar tu agente (Nea u otro)", url: GUIA_DEL_PAR }],
+    },
+  }, { status: 409 });
+}
+
+async function ejecutar(organizationId: string, responder: () => Promise<Response>) {
   const limite = checkRateLimit(`api_v1_simulate:${organizationId}`, {
     windowMs: 60_000,
     max: SIMULACIONES_POR_MINUTO,
@@ -80,36 +110,18 @@ async function ejecutar(
     res.headers.set("Retry-After", "60");
     return res;
   }
+  return serializar(organizationId, responder);
+}
+
+async function serializar(organizationId: string, responder: () => Promise<Response>) {
   if (enCurso.has(organizationId)) {
     return apiError(409, "simulacion_en_curso", "Ya hay una simulación corriendo en este negocio; espera a que termine");
   }
 
   enCurso.add(organizationId);
-  let r: Awaited<ReturnType<typeof simular>>;
   try {
-    r = await simular({ organizationId, ...input });
+    return await responder();
   } finally {
     enCurso.delete(organizationId);
   }
-
-  if (!r.ok) {
-    return Response.json(
-      {
-        error: {
-          code: r.code,
-          message: `${r.detalle} Se conecta en el despliegue con BRAIN_DISPATCH_URL y BOT_API_KEY.`,
-          enlaces: [{ titulo: "Cómo conectar tu agente (Nea u otro)", url: GUIA_DEL_PAR }],
-        },
-      },
-      { status: 409 }
-    );
-  }
-
-  return Response.json({
-    simulated: true,
-    notice:
-      "Simulación: no se envió ningún mensaje por WhatsApp y la conversación de prueba se borró al terminar; las citas son de prueba y no llegan a ningún calendario. Sí se gastó saldo del proveedor de IA del negocio.",
-    turns: r.turns,
-    ...(r.estadoManual ? { estado: r.estadoManual } : {}),
-  });
 }

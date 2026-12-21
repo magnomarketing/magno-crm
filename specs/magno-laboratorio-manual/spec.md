@@ -4,7 +4,7 @@ Carril completo: incorpora almacenamiento de correcciones; conserva los contrato
 
 El dueño o administrador puede ensayar mensajes propios con el agente conectado, desde el Laboratorio y con su sesión habitual. La prueba muestra las respuestas y los movimientos reales del pipeline sobre una oportunidad ficticia. Al continuar se conservan el diálogo, la etapa y la ficha de prueba. Un traspaso cierra el caso, que se puede reiniciar.
 
-Cada turno usa el sandbox del Laboratorio. La oportunidad ficticia se limpia al terminar la petición y se excluye del tablero y de Resultados. No se hacen entregas a canales ni cambios comerciales a partir de las pruebas.
+El diálogo mantiene la misma conversación y oportunidad ficticias durante toda la prueba para conservar la memoria del agente. El tablero y Resultados excluyen la prueba. El sandbox se limpia con Nueva prueba o después de 30 minutos de inactividad. No se hacen entregas a canales ni cambios comerciales a partir de las pruebas.
 
 Una corrección guarda la pregunta, la respuesta observada y la esperada para la organización. Se puede consultar al recargar. Aplicarla al agente es una revisión editorial separada.
 

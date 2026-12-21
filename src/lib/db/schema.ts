@@ -1085,6 +1085,19 @@ export const labManualCorrection = pgTable(
   (t) => [index("lab_manual_correction_org_date_idx").on(t.organizationId, t.createdAt)]
 );
 
+export const labManualSession = pgTable(
+  "lab_manual_session",
+  {
+    conversationId: text("conversation_id").primaryKey()
+      .references(() => conversation.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id").notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
+    expiresAt: timestamp("expires_at").notNull(),
+  },
+  (t) => [index("lab_manual_session_expiry_idx").on(t.expiresAt)]
+);
+
 /* ============================================================
  * 016 — Atribución de anuncios y Conversions API
  * (detrás de la bandera ATRIBUCION)
